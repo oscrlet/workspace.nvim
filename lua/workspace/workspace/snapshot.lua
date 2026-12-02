@@ -8,33 +8,52 @@ local tab_state = require("workspace.tab.state")
 local tab_api   = require("workspace.tab.api")
 local snapshot_dispatch = require("workspace.snapshot")
 
+local function transient_tab(nr)
+  return vim.api.nvim_tabpage_is_valid(nr) and vim.t[nr].workspace_layout_transient == true
+end
+
+local function capture_tabs(active_id, cfg)
+  local entries = {}
+  local active_idx, active_omitted
+  for _, tab in ipairs(ws_state.tabs()) do
+    if not transient_tab(tab.tabnr) then
+      entries[#entries + 1] = {
+        id               = tab.id,
+        label            = tab.label,
+        order            = tab.order,
+        cwd              = tab.cwd,
+        project_ids      = vim.deepcopy(tab.project_ids),
+        active_project_id = tab.active_project_id,
+        nvim_state       = cfg and snapshot_dispatch.capture(tab.tabnr, cfg) or "",
+      }
+      if tab.id == active_id then active_idx = #entries end
+    elseif tab.id == active_id then
+      active_omitted = true
+    end
+  end
+  if active_omitted then
+    local alternate = vim.api.nvim_list_tabpages()[vim.fn.tabpagenr("#")]
+    local previous = alternate and tab_state.by_tabnr(alternate)
+    active_idx = #entries > 0 and 1 or nil
+    if previous then
+      for i, entry in ipairs(entries) do
+        if entry.id == previous.id then
+          active_idx = i
+          break
+        end
+      end
+    end
+    active_id = active_idx and entries[active_idx].id
+  end
+  return entries, active_id, active_idx
+end
+
 --- Capture current workspace state.
 ---@return table  { version=1, tabs=TabEntry[], active_tab_id }
 function M.snapshot()
-  local tabs = ws_state.tabs()
-  local entries = {}
-  for _, tab in ipairs(tabs) do
-    local cfg = require("workspace.config").get()
-    local nvim_state = snapshot_dispatch.capture(tab.tabnr, cfg)
-    entries[#entries + 1] = {
-      id               = tab.id,
-      label            = tab.label,
-      order            = tab.order,
-      cwd              = tab.cwd,
-      project_ids      = vim.deepcopy(tab.project_ids),
-      active_project_id = tab.active_project_id,
-      nvim_state       = nvim_state,
-    }
-  end
   local active = tab_state.by_tabnr(vim.api.nvim_get_current_tabpage())
-  local active_id = active and active.id or ws_state.active_tab_id()
-  local active_idx
-  for i, tab in ipairs(tabs) do
-    if tab.id == active_id then
-      active_idx = i
-      break
-    end
-  end
+  local entries, active_id, active_idx = capture_tabs(
+    active and active.id or ws_state.active_tab_id(), require("workspace.config").get())
   -- Capture all globally-listed buffers so hidden buffers (those `badd`-ed
   -- but never window-displayed) survive restore. Per-tab nvim_state only
   -- captures windows; this list is the rest.
@@ -72,27 +91,7 @@ end
 --- named sessions and survives cold-start no-session mutations.
 ---@return table  { version=1, tabs=TabEntry[], active_tab_id, active_tab_index }
 function M.snapshot_meta()
-  local tabs = ws_state.tabs()
-  local entries = {}
-  for _, tab in ipairs(tabs) do
-    entries[#entries + 1] = {
-      id               = tab.id,
-      label            = tab.label,
-      order            = tab.order,
-      cwd              = tab.cwd,
-      project_ids      = vim.deepcopy(tab.project_ids),
-      active_project_id = tab.active_project_id,
-      nvim_state       = "",
-    }
-  end
-  local active_id = ws_state.active_tab_id()
-  local active_idx
-  for i, tab in ipairs(tabs) do
-    if tab.id == active_id then
-      active_idx = i
-      break
-    end
-  end
+  local entries, active_id, active_idx = capture_tabs(ws_state.active_tab_id())
   return {
     version          = 1,
     tabs             = entries,
@@ -117,7 +116,7 @@ function M.restore_meta(snap)
   if type(snap) ~= "table" or type(snap.tabs) ~= "table" then
     return
   end
-  local pages = vim.api.nvim_list_tabpages()
+  local pages = vim.tbl_filter(function(nr) return not transient_tab(nr) end, vim.api.nvim_list_tabpages())
   local project = require("workspace.project")
   local cfg = require("workspace.config").get()
   local log = require("workspace.util.log")
@@ -181,32 +180,26 @@ function M.restore(snap)
     return
   end
 
-  -- Close all existing tabs except the first (vim requires ≥1 tab).
-  local existing = vim.api.nvim_list_tabpages()
-  -- We'll create new tabs first, then remove old ones.
-  local old_tabs = vim.deepcopy(existing)
+  -- Create replacements before closing old tabs. A review tab cannot become
+  -- the persistent root, because its view owns its tab and their lifetime.
+  local old_tabs = vim.api.nvim_list_tabpages()
+  local reusable = #snap.tabs == 0 and old_tabs[1] or vim.iter(old_tabs):find(function(nr)
+    return not transient_tab(nr)
+  end)
 
   -- Create tabs for snapshot entries.
   local new_tab_map = {}  -- snap entry index -> tabnr
   for i, entry in ipairs(snap.tabs) do
-    if i == 1 then
-      -- Reuse first existing tab instead of opening a new one.
-      local nr = old_tabs[1]
-      tab_state.remove(nr)
-      local tab = tab_state.ensure(nr)
-      tab._snap_id = entry.id
-      new_tab_map[i] = nr
-    else
+    local nr = i == 1 and reusable or nil
+    if not nr then
       vim.cmd("silent tabnew")
-      local nr = vim.api.nvim_get_current_tabpage()
-      tab_state.remove(nr)
-      local tab = tab_state.ensure(nr)
-      tab._snap_id = entry.id
-      new_tab_map[i] = nr
+      nr = vim.api.nvim_get_current_tabpage()
     end
-    local nr  = new_tab_map[i]
+    tab_state.remove(nr)
+    local tab = tab_state.ensure(nr)
+    tab._snap_id = entry.id
+    new_tab_map[i] = nr
     vim.api.nvim_set_current_tabpage(nr)
-    local tab = tab_state.by_tabnr(nr)
     -- Restore fields.
     tab.label  = entry.label
     tab.order  = entry.order
@@ -258,24 +251,13 @@ function M.restore(snap)
     end
   end
 
-  -- Close surplus old tabs (all old tabs beyond the first that we reused).
-  -- Navigate away first to avoid closing the active tab prematurely.
-  if #old_tabs > 1 then
-    -- Switch to first new tab.
-    vim.cmd("silent 1tabnext")
-    for i = 2, #old_tabs do
-      local nr = old_tabs[i]
-      -- Check it still exists.
-      local pages = vim.api.nvim_list_tabpages()
-      local exists = false
-      for _, p in ipairs(pages) do
-        if p == nr then exists = true; break end
-      end
-      if exists then
-        -- Find its index and close.
+  -- Navigate away before closing the remaining old tabs.
+  if #old_tabs > 1 or not reusable then
+    vim.api.nvim_set_current_tabpage(new_tab_map[1] or reusable)
+    for _, nr in ipairs(old_tabs) do
+      if nr ~= reusable and vim.api.nvim_tabpage_is_valid(nr) then
         local idx = vim.api.nvim_tabpage_get_number(nr)
         pcall(vim.cmd, "silent " .. idx .. "tabclose")
-        -- Remove from state.
         tab_state.remove(nr)
       end
     end

@@ -108,6 +108,7 @@ describe("winlayout logical views and transient splits", function()
   after_each(function()
     if unregister then unregister() end
     unregister = nil
+    vim.cmd("silent! tabonly!")
     vim.cmd("silent! only!")
     vim.cmd("silent! enew!")
     vim.o.hidden = hidden
@@ -139,6 +140,49 @@ describe("winlayout logical views and transient splits", function()
     assert.is_true(contains(restored, ""))
     assert.is_true(contains(restored, filename))
     assert.equals("", api.nvim_buf_get_name(0))
+    assert.is_false(api.nvim_win_is_valid(left))
+    assert.is_false(api.nvim_win_is_valid(right))
+    assert.equals(2, #winlayout.capture(tab).layout[2], "restored splits must both survive another save")
+  end)
+
+  it("saves the owning split as current when a composer float has focus", function()
+    vim.cmd("vnew")
+    local current = api.nvim_get_current_win()
+    local composer = api.nvim_open_win(api.nvim_create_buf(false, true), true,
+      { relative = "win", win = source, row = 0, col = 0, width = 10, height = 1 })
+    vim.w[composer].workbench_canvas_win = source
+    assert.equals(source, winlayout.capture(tab).current_win)
+    api.nvim_win_close(composer, false)
+    assert.equals(current, api.nvim_get_current_win())
+  end)
+
+  it("omits a focused review tab from both snapshots and closes it on restore", function()
+    tab_state._reset()
+    ws_state._reset()
+    local first = tab_state.ensure(tab)
+    vim.cmd("tabnew")
+    local review = api.nvim_get_current_tabpage()
+    vim.t[review].workspace_layout_transient = true
+    local temporary = tab_state.ensure(review)
+    vim.cmd("tabnew")
+    local previous = tab_state.ensure(api.nvim_get_current_tabpage())
+    vim.cmd("edit " .. vim.fn.fnameescape(filename))
+    api.nvim_set_current_tabpage(review)
+    vim.cmd.tabmove(0)
+    ws_state.set_active_tab_id(temporary.id)
+
+    local full = ws_snap.snapshot()
+    for _, saved in ipairs({ full, ws_snap.snapshot_meta() }) do
+      assert.same({ first.id, previous.id }, vim.tbl_map(function(entry) return entry.id end, saved.tabs))
+      assert.equals(2, saved.active_tab_index)
+      assert.equals(previous.id, saved.active_tab_id)
+    end
+    ws_snap.restore(full)
+    assert.is_false(api.nvim_tabpage_is_valid(review))
+    assert.equals(2, #api.nvim_list_tabpages())
+    assert.equals(filename, api.nvim_buf_get_name(0))
+    tab_state._reset()
+    ws_state._reset()
   end)
 
   it("restores a logical leaf by reference and omits it when its provider is absent", function()

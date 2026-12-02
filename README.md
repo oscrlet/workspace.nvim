@@ -689,6 +689,9 @@ still restore files/layout but cannot recover focus/view data never saved.
 UI hosts can mark temporary splits with `vim.w[win].workspace_layout_transient = true`.
 The same buffer-local flag can be set before opening a scratch window. The
 winlayout backend omits these leaves and keeps unmarked empty splits.
+Set `vim.t[tab].workspace_layout_transient = true` to omit an entire tool
+tab from saved layouts and persisted session metadata. A focused float can
+point to its owning split via `vim.w[win].workbench_canvas_win`.
 For a logical document, call `require('workspace.snapshot').register_layout_view(kind, provider)`.
 `provider.capture(win, buf)` returns a JSON-serializable reference for owned
 windows. `provider.restore(win, ref, view)` mounts the buffer in the supplied

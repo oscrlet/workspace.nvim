@@ -35,6 +35,15 @@ local function first_leaf(node)
   return first_leaf(node[2][1])
 end
 
+local function contains_win(node, win)
+  if not node or not win then return false end
+  if node[1] == "leaf" then return node[2] == win end
+  for _, child in ipairs(node[2]) do
+    if contains_win(child, win) then return true end
+  end
+  return false
+end
+
 local function metadata(win, identity)
   identity.view = api.nvim_win_call(win, vim.fn.winsaveview)
   identity.cursor = api.nvim_win_get_cursor(win)
@@ -46,6 +55,11 @@ end
 
 local function transient(win, buf)
   return vim.w[win].workspace_layout_transient == true or vim.b[buf].workspace_layout_transient == true
+end
+
+local function canvas(win)
+  local cfg = api.nvim_win_get_config(win)
+  return cfg.relative == "" and not cfg.external and not transient(win, api.nvim_win_get_buf(win))
 end
 
 local function empty_buffer(buf, name)
@@ -92,9 +106,14 @@ function M.capture(tabnr)
   end
   local current = api.nvim_tabpage_get_win(tabnr)
   layout = prune(layout, remove)
-  if remove[tostring(current)] then
+  if not contains_win(layout, current) then
+    local owner = vim.w[current].workbench_canvas_win
     local alternate = vim.fn.win_getid(vim.fn.tabpagewinnr(idx, "#"), idx)
-    current = wins_meta[tostring(alternate)] and alternate or first_leaf(layout)
+    if contains_win(layout, owner) then
+      current = owner
+    else
+      current = contains_win(layout, alternate) and alternate or first_leaf(layout)
+    end
   end
   return {
     kind   = "winlayout",
@@ -111,7 +130,16 @@ end
 ---@param tabnr integer  tabpage handle (already focused)
 function M.restore(decoded, tabnr)
   if type(decoded) ~= "table" then return end
-  -- Caller has already focused the target tabpage; collapse to one window.
+  -- Keep the root split on Canvas if a transient panel has the tab's focus.
+  if not canvas(api.nvim_get_current_win()) then
+    local wins = api.nvim_tabpage_list_wins(tabnr or 0)
+    local target = vim.iter(wins):find(canvas)
+    if target then
+      api.nvim_set_current_win(target)
+    else
+      api.nvim_open_win(api.nvim_create_buf(true, false), true, { split = "below", win = -1 })
+    end
+  end
   pcall(vim.cmd, "silent only")
   local wins = decoded.wins or {}
   local restored = {}
