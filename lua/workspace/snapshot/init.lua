@@ -3,6 +3,8 @@
 --- cfg.session.snapshot_backend (capture path) or blob.kind (restore path).
 local M = {}
 
+M.register_layout_view = require("workspace.snapshot.views").register
+
 local function load_backend(name)
   local ok, mod = pcall(require, "workspace.snapshot." .. name)
   if ok and type(mod) == "table" then return mod end

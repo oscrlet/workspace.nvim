@@ -686,6 +686,16 @@ The winlayout backend also saves the focused window, dimensions and view, and
 reconstructs nested split orientation. Legacy snapshots without these fields
 still restore files/layout but cannot recover focus/view data never saved.
 
+UI hosts can mark temporary splits with `vim.w[win].workspace_layout_transient = true`.
+The same buffer-local flag can be set before opening a scratch window. The
+winlayout backend omits these leaves and keeps unmarked empty splits.
+For a logical document, call `require('workspace.snapshot').register_layout_view(kind, provider)`.
+`provider.capture(win, buf)` returns a JSON-serializable reference for owned
+windows. `provider.restore(win, ref, view)` mounts the buffer in the supplied
+window and owns applying the saved view after loading its content. Missing or
+failed providers leave the rest of the layout available. Registration returns
+an unregister function.
+
 Unit tests (plenary.busted) live in `test/spec/`:
 
 ```bash

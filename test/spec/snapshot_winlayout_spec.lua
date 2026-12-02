@@ -80,3 +80,112 @@ describe("workspace snapshot winlayout (vsplit + hidden buffer roundtrip)", func
     for _, p in ipairs({ f1, f2, f3 }) do os.remove(p) end
   end)
 end)
+
+describe("winlayout logical views and transient splits", function()
+  local api = vim.api
+  local winlayout = require("workspace.snapshot.winlayout")
+  local snapshot = require("workspace.snapshot")
+  local filename, tab, source, hidden
+  local unregister
+
+  local function names()
+    return vim.tbl_map(function(win)
+      return api.nvim_buf_get_name(api.nvim_win_get_buf(win))
+    end, api.nvim_tabpage_list_wins(tab))
+  end
+
+  before_each(function()
+    vim.cmd("silent! tabonly!")
+    vim.cmd("silent! only!")
+    filename = tmpfile("source\n")
+    hidden = vim.o.hidden
+    vim.o.hidden = true
+    vim.cmd("edit " .. vim.fn.fnameescape(filename))
+    tab = api.nvim_get_current_tabpage()
+    source = api.nvim_get_current_win()
+  end)
+
+  after_each(function()
+    if unregister then unregister() end
+    unregister = nil
+    vim.cmd("silent! only!")
+    vim.cmd("silent! enew!")
+    vim.o.hidden = hidden
+    os.remove(filename)
+  end)
+
+  it("prunes marked sidebars and keeps an intentional empty split and its focus", function()
+    vim.cmd("vnew")
+    local empty = api.nvim_get_current_win()
+    local left_buf = api.nvim_create_buf(false, true)
+    vim.b[left_buf].workspace_layout_transient = true
+    local left = api.nvim_open_win(left_buf, false, { split = "left", win = -1, width = 8 })
+    local right = api.nvim_open_win(api.nvim_create_buf(false, true), false, { split = "right", win = -1, width = 8 })
+    vim.w[right].workspace_layout_transient = true
+    api.nvim_set_current_win(left)
+
+    local saved = winlayout.capture(tab)
+    assert.is_nil(saved.wins[tostring(left)])
+    assert.is_nil(saved.wins[tostring(right)])
+    assert.is_true(saved.wins[tostring(empty)].empty)
+    assert.equals(empty, saved.current_win)
+    assert.equals("row", saved.layout[1])
+    assert.equals(2, #saved.layout[2])
+    assert.same({ filename }, saved.files)
+
+    winlayout.restore(saved, tab)
+    local restored = names()
+    assert.equals(2, #restored)
+    assert.is_true(contains(restored, ""))
+    assert.is_true(contains(restored, filename))
+    assert.equals("", api.nvim_buf_get_name(0))
+  end)
+
+  it("restores a logical leaf by reference and omits it when its provider is absent", function()
+    local view = api.nvim_create_buf(true, true)
+    api.nvim_buf_set_name(view, "codex://fixture/thread")
+    api.nvim_buf_set_lines(view, 0, -1, false, { "one", "two", "three" })
+    local win = api.nvim_open_win(view, true, { split = "right", win = source })
+    api.nvim_win_set_cursor(win, { 3, 0 })
+    local mounted, ref, saved_view
+    unregister = snapshot.register_layout_view("fixture", {
+      capture = function(_, buf)
+        if buf == view then return { root = "/project", thread = "thread" } end
+      end,
+      restore = function(target, value, position)
+        mounted = api.nvim_create_buf(true, true)
+        api.nvim_buf_set_name(mounted, "codex://fixture/restored")
+        api.nvim_win_set_buf(target, mounted)
+        ref, saved_view = value, position
+      end,
+    })
+
+    local saved = vim.json.decode(snapshot.capture(tab, { session = { snapshot_backend = "winlayout" } }))
+    assert.same({ filename }, saved.files)
+    assert.same({ kind = "fixture", ref = { root = "/project", thread = "thread" } }, saved.wins[tostring(win)].logical)
+    snapshot.restore(saved, tab)
+    assert.equals(mounted, api.nvim_get_current_buf())
+    assert.same({ root = "/project", thread = "thread" }, ref)
+    assert.equals(3, saved_view.lnum)
+    assert.equals(2, #names())
+
+    unregister()
+    unregister = nil
+    snapshot.restore(saved, tab)
+    assert.same({ filename }, names())
+  end)
+
+  it("removes a logical leaf if its provider fails during restore", function()
+    local view = api.nvim_create_buf(true, true)
+    api.nvim_open_win(view, true, { split = "right", win = source })
+    unregister = snapshot.register_layout_view("broken", {
+      capture = function(_, buf)
+        if buf == view then return "saved" end
+      end,
+      restore = function() error("fixture failed to mount") end,
+    })
+    local saved = winlayout.capture(tab)
+    winlayout.restore(saved, tab)
+    assert.same({ filename }, names())
+  end)
+end)
