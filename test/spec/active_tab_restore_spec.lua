@@ -42,10 +42,16 @@ describe("active tab restore (index-based)", function()
     local middle = tab_state.by_tabnr(nr2)
     vim.api.nvim_set_current_tabpage(nr2)
 
-    local snap = ws_snap.snapshot()
-    assert.equals(3, #snap.tabs)
-    assert.equals(2, snap.active_tab_index)
-    assert.equals(middle.id, snap.active_tab_id)
+    for _, snap in ipairs({ ws_snap.snapshot(), ws_snap.snapshot_meta() }) do
+      assert.equals(3, #snap.tabs)
+      assert.equals(2, snap.active_tab_index)
+      assert.equals(middle.id, snap.active_tab_id)
+    end
+  end)
+
+  it("restores older single-tab metadata with no active fields", function()
+    ws_snap.restore_meta({ tabs = { { id = "first", project_ids = {} } } })
+    assert.equals("first", ws_state.active_tab_id())
   end)
 
   it("restore uses active_tab_index even when uuids are regenerated", function()

@@ -1,12 +1,12 @@
 -- Loop 6 — end-to-end regression probe for workspace.nvim.
 -- Run with:
 --   nvim --headless --clean -u NONE -l test/regression.lua
--- Exits 0 when all 25 PASS, non-zero otherwise.
+-- Use a sibling router.nvim checkout or set NVIM_PLUGIN_DEV_ROUTER.
 
-local rt = vim.fn.expand("~/code/neovim/plugins/")
-vim.opt.runtimepath:append(rt .. "router.nvim")
-vim.opt.runtimepath:append(rt .. "workspace.nvim")
-vim.opt.runtimepath:append(vim.fn.expand("~/.local/share/nvim/lazy/plenary.nvim"))
+local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+local plugins = vim.env.NVIM_PLUGIN_DEV_PATH or vim.fs.dirname(root)
+vim.opt.runtimepath:prepend(root)
+vim.opt.runtimepath:append(vim.env.NVIM_PLUGIN_DEV_ROUTER or vim.fs.joinpath(plugins, "router.nvim"))
 
 local pass, fail = 0, 0
 local function check(name, ok, msg)
@@ -783,15 +783,22 @@ do
   vim.wait(300, function()
     return vim.fn.filereadable(k_dir .. "/state.json") == 1
   end)
+  local saved = require("workspace.state.persist").read()
+  local active = saved and saved.tabs[saved.active_tab_index]
   check("K1 default cfg creates state.json on mutation",
-    vim.fn.filereadable(k_dir .. "/state.json") == 1,
-    "state.json missing at " .. k_dir)
+    vim.fn.filereadable(k_dir .. "/state.json") == 1 and active
+      and saved.active_tab_id == active.id and active.active_project_id == "k1_proj",
+    "missing or incomplete state.json at " .. k_dir)
 end
 
 -- K2: cold-start rehydration is error-free even when state.json exists.
 do
   local k_dir = vim.fn.tempname()
   vim.fn.mkdir(k_dir, "p")
+  -- Earlier restore tests leave several tabs with the last one focused.
+  -- Cold startup has one tab; restore_meta maps entries by tab order.
+  vim.cmd("tabonly!")
+  local initial = vim.api.nvim_get_current_tabpage()
   -- Hand-craft a state.json.
   local f = io.open(k_dir .. "/state.json", "w")
   f:write(vim.json.encode({
@@ -822,15 +829,12 @@ do
   -- The current tab should now carry the rehydrated project.
   local nr = vim.api.nvim_get_current_tabpage()
   local tab = require("workspace.tab.state").by_tabnr(nr)
-  local has_proj = false
-  if tab then
-    for _, pid in ipairs(tab.project_ids or {}) do
-      if pid == "k2_proj" then has_proj = true end
-    end
-  end
   check("K2 cold-start rehydration error-free + populates tab",
-    ok and has_proj,
-    string.format("ok=%s err=%s has_proj=%s", tostring(ok), tostring(err), tostring(has_proj)))
+    ok and nr == initial and #vim.api.nvim_list_tabpages() == 1
+      and tab and tab.id == "k2tab" and tab.active_project_id == "k2_proj"
+      and vim.deep_equal(tab.project_ids, { "k2_proj" })
+      and require("workspace.workspace.state").active_tab_id() == tab.id,
+    string.format("ok=%s err=%s tab=%s", tostring(ok), tostring(err), vim.inspect(tab)))
 end
 
 -- K3: setup with enabled=false does not create state.json.

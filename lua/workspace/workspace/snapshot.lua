@@ -12,7 +12,10 @@ local function transient_tab(nr)
   return vim.api.nvim_tabpage_is_valid(nr) and vim.t[nr].workspace_layout_transient == true
 end
 
-local function capture_tabs(active_id, cfg)
+local function capture_tabs(cfg)
+  -- The first project mutation can precede any Workspace activation event.
+  local active = tab_state.by_tabnr(vim.api.nvim_get_current_tabpage())
+  local active_id = active and active.id or ws_state.active_tab_id()
   local entries = {}
   local active_idx, active_omitted
   for _, tab in ipairs(ws_state.tabs()) do
@@ -51,9 +54,7 @@ end
 --- Capture current workspace state.
 ---@return table  { version=1, tabs=TabEntry[], active_tab_id }
 function M.snapshot()
-  local active = tab_state.by_tabnr(vim.api.nvim_get_current_tabpage())
-  local entries, active_id, active_idx = capture_tabs(
-    active and active.id or ws_state.active_tab_id(), require("workspace.config").get())
+  local entries, active_id, active_idx = capture_tabs(require("workspace.config").get())
   -- Capture all globally-listed buffers so hidden buffers (those `badd`-ed
   -- but never window-displayed) survive restore. Per-tab nvim_state only
   -- captures windows; this list is the rest.
@@ -91,7 +92,7 @@ end
 --- named sessions and survives cold-start no-session mutations.
 ---@return table  { version=1, tabs=TabEntry[], active_tab_id, active_tab_index }
 function M.snapshot_meta()
-  local entries, active_id, active_idx = capture_tabs(ws_state.active_tab_id())
+  local entries, active_id, active_idx = capture_tabs()
   return {
     version          = 1,
     tabs             = entries,
@@ -169,6 +170,9 @@ function M.restore_meta(snap)
     if tab then ws_state.set_active_tab_id(tab.id) end
   elseif snap.active_tab_id then
     ws_state.set_active_tab_id(snap.active_tab_id)
+  elseif #snap.tabs == 1 and #pages == 1 then
+    -- Early single-tab state files could omit both active fields.
+    ws_state.set_active_tab_id(tab_state.by_tabnr(pages[1]).id)
   end
 end
 
